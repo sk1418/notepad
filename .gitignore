@@ -65,3 +65,7 @@ src/main/resources/static/*
 Thumbs.db
 ### FE: stale tsc byproducts (Vite bundles from .ts) ###
 frontend/src/*.js
+bun.lock
+frontend/bun.lock
+note.db-shm
+note.db-wal
