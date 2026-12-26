@@ -1,11 +1,15 @@
 import { icons } from './icons';
 import { loadOrCreate, loadShare, type Note } from './api';
 import { el, KEY_PATTERN, syncAriaLabels } from './app/dom';
-import { state, ws, clearSaveTimer, setSaveTimer } from './app/state';
+import { state, ws, saveTimer, clearSaveTimer, setSaveTimer } from './app/state';
 import {
   applyNoteSettings, initEditorUI, scheduleStats, setUpdated, updateStats,
 } from './app/editor';
-import { setStatus, updateTitle } from './app/status';
+import {
+  getEditorValue, initCodeEditor, setEditorPlaceholder, setEditorReadOnly,
+  setEditorValue,
+} from './app/codeEditor';
+import { setStatus, showToast, updateTitle } from './app/status';
 import { initPasswordModal, openModal, updatePwdIndicator } from './app/passwordModal';
 import { initViewMenu } from './app/viewAs';
 import { initShare } from './app/share';
@@ -25,41 +29,69 @@ el.host.textContent = location.host;
 
 // ---------- Feature init ----------
 initEditorUI();
+initCodeEditor(el.editor, () => {
+  scheduleStats();
+  setStatus('saving');
+  clearSaveTimer();
+  setSaveTimer(window.setTimeout(persist, 400));
+});
 initPasswordModal({ onUnlocked: (u) => applyLoadedNote(u) });
 initViewMenu();
 initShare();
 initKeyEditor();
 syncAriaLabels();
 
+document.getElementById('btn-ai-mode')?.addEventListener('click', () => {
+  location.href = '/ai-mode.html';
+});
+
 // ---------- WS wiring ----------
+let unackedSaves = 0;
+
 ws.onState = (s) => {
-  if (s === 'closed') setStatus('closed');
-  else if (s === 'unauthorized') setStatus('unauthorized');
-  else if (s === 'open' && (el.status.textContent === 'offline' || el.status.textContent === 'session expired')) {
+  if (s === 'connecting') {
+    unackedSaves = 0;
+  } else if (s === 'closed') {
+    unackedSaves = 0;
+    setStatus('closed');
+  } else if (s === 'unauthorized') {
+    unackedSaves = 0;
+    setStatus('unauthorized');
+  } else if (s === 'open' && (el.status.textContent === 'offline' || el.status.textContent === 'session expired')) {
     setStatus('');
   }
 };
 
-function persist() {
-  const text = el.editor.value;
-  if (ws.send(text)) {
-    setStatus('saved');
-    if (state.note) {
-      state.note.lastUpdateTs = new Date().toISOString();
-      setUpdated(state.note.lastUpdateTs);
+ws.listen((msg) => {
+  if (msg === 'ok') {
+    if (unackedSaves > 0) unackedSaves--;
+    if (unackedSaves === 0 && saveTimer === undefined) {
+      setStatus('saved');
+      if (state.note) {
+        state.note.lastUpdateTs = new Date().toISOString();
+        setUpdated(state.note.lastUpdateTs);
+      }
     }
+  } else if (msg.startsWith('err:')) {
+    if (unackedSaves > 0) unackedSaves--;
+    console.error('[ws]', msg);
+    showToast(msg.slice(4));
+    if (unackedSaves === 0 && saveTimer === undefined) setStatus('');
+  }
+});
+
+function persist() {
+  clearSaveTimer();
+  const text = getEditorValue();
+  if (ws.send(text)) {
+    unackedSaves++;
+    setStatus('saving');
   } else {
     setStatus('closed');
   }
 }
 
 // ---------- Editor input ----------
-el.editor.addEventListener('input', () => {
-  scheduleStats();
-  setStatus('saving');
-  clearSaveTimer();
-  setSaveTimer(window.setTimeout(persist, 400));
-});
 
 // Cmd/Ctrl-S → force flush
 window.addEventListener('keydown', (e) => {
@@ -73,9 +105,9 @@ window.addEventListener('keydown', (e) => {
 // ---------- Boot / note loading ----------
 function applyLoadedNote(n: Note) {
   el.key.value = n.noteKey;
-  el.editor.value = n.content;
-  el.editor.readOnly = n.locked;
-  el.editor.placeholder = n.locked ? '🔒 locked — enter password' : 'Start typing…';
+  setEditorValue(n.content);
+  setEditorReadOnly(n.locked);
+  setEditorPlaceholder(n.locked ? '🔒 locked — enter password' : 'Start typing…');
   applyNoteSettings(n.noteKey);
   setUpdated(n.lastUpdateTs);
   updateStats();
@@ -96,16 +128,16 @@ async function bootShare(roUrl: string) {
     state.note = n;
     el.key.value = n.noteKey;
     el.key.readOnly = true;
-    el.editor.value = n.content;
-    el.editor.readOnly = true;
-    el.editor.placeholder = '';
+    setEditorValue(n.content);
+    setEditorReadOnly(true);
+    setEditorPlaceholder('');
     applyNoteSettings(n.noteKey);
     setUpdated(n.lastUpdateTs);
     updateStats();
     setStatus('');
   } catch {
-    el.editor.value = 'Share link not found.';
-    el.editor.readOnly = true;
+    setEditorValue('Share link not found.');
+    setEditorReadOnly(true);
     setStatus('closed');
   }
 }
